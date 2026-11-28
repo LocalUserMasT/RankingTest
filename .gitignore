@@ -1,0 +1,38 @@
+# dependencies
+node_modules/
+
+# build output
+apps/web/dist/
+dist/
+*.tsbuildinfo
+.vite/
+
+# local data (SQLite)
+apps/server/data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# secrets / env
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# logs
+*.log
+npm-debug.log*
+
+# editor / OS
+.DS_Store
+.vscode/
+.idea/
+*.swp
+
+# tooling
+coverage/
+.claude/settings.local.json

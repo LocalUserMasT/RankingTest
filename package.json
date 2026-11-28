@@ -1,0 +1,17 @@
+{
+  "name": "mekiki",
+  "private": true,
+  "type": "module",
+  "workspaces": ["packages/*", "apps/*"],
+  "scripts": {
+    "dev": "concurrently -k -n server,web -c blue,green \"npm:dev -w @mekiki/server\" \"npm:dev -w @mekiki/web\"",
+    "build": "npm run build -w @mekiki/web",
+    "start": "npm run start -w @mekiki/server",
+    "test": "npm test -w @mekiki/server",
+    "typecheck": "tsc -p apps/server --noEmit && tsc -p apps/web --noEmit"
+  },
+  "devDependencies": {
+    "concurrently": "^9.0.0",
+    "typescript": "^5.6.0"
+  }
+}
