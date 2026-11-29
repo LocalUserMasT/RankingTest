@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { api } from '../lib/api';
 import { Link } from 'react-router-dom';
-import { api, ApiError } from '../lib/api';
 import { GradeLadder, Layout } from '../components/ui';
 
 export function About() {
@@ -97,46 +97,6 @@ function ReportForm() {
       {state === 'sent' && <p className="ok">受け付けました。確認のうえ対応します。</p>}
       {state === 'error' && <p className="error">送信できませんでした。</p>}
     </form>
-  );
-}
-
-export function Ranked() {
-  const [msg, setMsg] = useState('');
-  useEffect(() => {
-    api.get('/api/ranked/queue').catch((e: ApiError) => setMsg(e.message));
-  }, []);
-  return (
-    <Layout>
-      <section className="panel narrow">
-        <p className="eyebrow">ランクマッチ</p>
-        <h1>準備中</h1>
-        <p>レートの近い相手と1対1で対戦し、Eloレーティングでレートが変動するモードです。競技の公平性のため、参加には正式ログインが必要になります（ゲストは参加できません）。</p>
-        {msg && <p className="notice">サーバー応答：{msg}</p>}
-        <div className="row">
-          <Link to="/solo" className="btn primary">
-            ソロで練習する
-          </Link>
-          <Link to="/friends" className="btn">
-            フレンド対戦
-          </Link>
-        </div>
-      </section>
-    </Layout>
-  );
-}
-
-export function Create() {
-  return (
-    <Layout>
-      <section className="panel narrow">
-        <p className="eyebrow">ユーザー作問</p>
-        <h1>準備中</h1>
-        <p>運営が承認した素材ライブラリから3つ選び、テンプレートに沿って問題を作成・共有できる機能を予定しています。正解は承認済みの値から自動で算出されます。</p>
-        <Link to="/" className="btn">
-          トップへ
-        </Link>
-      </section>
-    </Layout>
   );
 }
 

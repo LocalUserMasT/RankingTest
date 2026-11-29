@@ -14,8 +14,10 @@ import {
   type PlayerView,
   type RoundReveal,
 } from '@mekiki/shared';
+import { RANKED } from '@mekiki/shared';
 import { all, get, iso, run, tx, uuid, type DB, type Row } from './db.ts';
 import { HttpError } from './content.ts';
+import { applyRatings, ratingChanges, requeue } from './ranked.ts';
 
 export type Notify = (channel: string, event: string, stateVersion: number) => void;
 
@@ -49,6 +51,13 @@ export interface CreateGameParams {
   count: number;
   timeLimitSec: number | null;
   revealSec?: number | null;
+  /** 問題セット等で出題順を指定する場合（公開済みのもののみ使用） */
+  questionIds?: string[];
+  setId?: string | null;
+}
+
+export interface PoolOptions {
+  rankedOnly?: boolean;
 }
 
 export class GameEngine {
@@ -58,48 +67,83 @@ export class GameEngine {
     private now: () => number = Date.now,
   ) {}
 
-  /** 出題可能な問題数（公開済みのみ） */
-  availableCount(category: string | null): number {
+  /** 出題可能な問題数（公開済みのみ。ランクマッチは競技承認済みのみ） */
+  availableCount(category: string | null, opts: PoolOptions = {}): number {
     const r = get(
       this.db,
       `SELECT COUNT(*) AS n FROM question_versions v JOIN categories c ON c.id = v.category_id
-        WHERE v.review_status = 'PUBLISHED' AND (? IS NULL OR c.slug = ?)`,
+        WHERE v.review_status = 'PUBLISHED' AND (? IS NULL OR c.slug = ?) AND (? = 0 OR v.ranked_eligible = 1)`,
       category,
       category,
+      opts.rankedOnly ? 1 : 0,
     );
     return r?.n ?? 0;
+  }
+
+  /** 出題する問題版を選ぶ。下書き・審査待ち・停止中は対象外（設計書 7.5） */
+  private pickQuestions(p: CreateGameParams): string[] {
+    if (p.questionIds) {
+      const ok = new Set(
+        all(
+          this.db,
+          `SELECT id FROM question_versions WHERE review_status = 'PUBLISHED' AND id IN (${p.questionIds.map(() => '?').join(',') || "''"})`,
+          ...p.questionIds,
+        ).map((r) => r.id),
+      );
+      return p.questionIds.filter((id) => ok.has(id)).slice(0, p.count);
+    }
+    const ranked = p.mode === 'ranked';
+    const rows = all(
+      this.db,
+      `SELECT v.id, c.slug, q.creator_id FROM question_versions v JOIN categories c ON c.id = v.category_id
+         JOIN questions q ON q.id = v.question_id
+        WHERE v.review_status = 'PUBLISHED' AND (? IS NULL OR c.slug = ?) AND (? = 0 OR v.ranked_eligible = 1)`,
+      p.category,
+      p.category,
+      ranked ? 1 : 0,
+    );
+    if (!ranked) return shuffle(rows).slice(0, p.count).map((r) => r.id);
+    // ランクマッチ：作問者本人への出題を避け、全ジャンルからバランスよく選ぶ（設計書 6.1 / 6.4）
+    const playerIds = new Set(p.players.map((pl) => pl.id));
+    const pool = rows.filter((r) => !r.creator_id || !playerIds.has(r.creator_id));
+    const byCat = new Map<string, string[]>();
+    for (const r of shuffle(pool)) byCat.set(r.slug, [...(byCat.get(r.slug) ?? []), r.id]);
+    const lanes = shuffle([...byCat.values()]);
+    const picked: string[] = [];
+    while (picked.length < p.count && lanes.some((l) => l.length)) {
+      for (const lane of lanes) if (lane.length && picked.length < p.count) picked.push(lane.shift()!);
+    }
+    return shuffle(picked);
   }
 
   createGame(p: CreateGameParams): string {
     const pending: [string, string, number][] = [];
     const id = tx(this.db, () => {
-      const candidates = all(
-        this.db,
-        `SELECT v.id FROM question_versions v JOIN categories c ON c.id = v.category_id
-          WHERE v.review_status = 'PUBLISHED' AND (? IS NULL OR c.slug = ?)`,
-        p.category,
-        p.category,
-      );
-      if (candidates.length === 0) throw new HttpError(422, '出題できる公開済み問題がありません');
-      const picked = shuffle(candidates).slice(0, Math.max(1, Math.min(p.count, candidates.length)));
+      const picked = this.pickQuestions(p).map((id) => ({ id }));
+      if (picked.length === 0) throw new HttpError(422, '出題できる公開済み問題がありません');
       const now = this.now();
       const gameId = uuid();
       const isFriend = p.mode === 'friend';
+      const isRanked = p.mode === 'ranked';
+      // ランクマッチは双方の準備完了を待ってから開始する（設計書 6.2 手順5）
+      const initialState = isRanked ? 'MATCHED' : isFriend ? 'PREPARING' : 'QUESTION_OPEN';
+      const initialDeadline = isRanked ? now + RANKED.readyTimeoutSec * 1000 : isFriend ? now + TIMING.firstPrepareMs : null;
       run(
         this.db,
-        `INSERT INTO games (id, mode, room_id, owner_id, state, round_index, total_rounds, state_version, penalty_policy_version, time_limit_sec, reveal_sec, phase_deadline, started_at)
-         VALUES (?, ?, ?, ?, ?, 0, ?, 1, ?, ?, ?, ?, ?)`,
+        `INSERT INTO games (id, mode, room_id, owner_id, state, round_index, total_rounds, state_version, penalty_policy_version, time_limit_sec, reveal_sec, phase_deadline, started_at, set_id)
+         VALUES (?, ?, ?, ?, ?, 0, ?, 1, ?, ?, ?, ?, ?, ?)`,
         gameId,
         p.mode,
         p.roomId ?? null,
         p.ownerId,
-        isFriend ? 'PREPARING' : 'QUESTION_OPEN',
+        initialState,
         picked.length,
         PENALTY_POLICY_VERSION,
         p.timeLimitSec,
-        p.revealSec ?? (isFriend ? TIMING.defaultRevealSec : null),
-        isFriend ? now + TIMING.firstPrepareMs : null,
+        p.revealSec ?? (p.mode !== 'solo' ? TIMING.defaultRevealSec : null),
+        initialDeadline,
         now,
+        p.setId ?? null,
       );
       for (const pl of p.players) {
         run(this.db, 'INSERT INTO game_players (game_id, user_id, nickname) VALUES (?, ?, ?)', gameId, pl.id, pl.nickname);
@@ -117,7 +161,7 @@ export class GameEngine {
           JSON.stringify(order),
         );
       });
-      if (!isFriend) this.openRound(gameId, pending);
+      if (p.mode === 'solo') this.openRound(gameId, pending);
       return gameId;
     });
     this.flush(pending);
@@ -206,7 +250,7 @@ export class GameEngine {
     run(this.db, 'UPDATE game_questions SET revealed_at = ? WHERE id = ?', now, gq.id);
     this.bump(
       gameId,
-      { state: 'REVEAL', phase_deadline: g.mode === 'friend' ? now + (g.reveal_sec ?? TIMING.defaultRevealSec) * 1000 : null },
+      { state: 'REVEAL', phase_deadline: g.mode !== 'solo' ? now + (g.reveal_sec ?? TIMING.defaultRevealSec) * 1000 : null },
       pending,
       'round_revealed',
     );
@@ -217,11 +261,11 @@ export class GameEngine {
     const g = get(this.db, "SELECT * FROM games WHERE id = ? AND state = 'REVEAL'", gameId);
     if (!g) return;
     if (g.round_index + 1 >= g.total_rounds) {
-      this.bump(gameId, { state: 'FINISHED', phase_deadline: null, finished_at: this.now() }, pending, 'game_finished');
+      this.finish(gameId, pending);
       if (g.room_id) pending.push([`room:${g.room_id}`, 'room_updated', 0]);
       return;
     }
-    if (g.mode === 'friend') {
+    if (g.mode !== 'solo') {
       this.bump(
         gameId,
         { state: 'PREPARING', round_index: g.round_index + 1, phase_deadline: this.now() + TIMING.nextPrepareMs },
@@ -234,6 +278,24 @@ export class GameEngine {
     }
   }
 
+  /** 終了処理。ランクマッチは同じトランザクションでレートを一度だけ更新する。 */
+  private finish(gameId: string, pending: [string, string, number][]) {
+    const now = this.now();
+    this.bump(gameId, { state: 'FINISHED', phase_deadline: null, finished_at: now }, pending, 'game_finished');
+    applyRatings(this.db, gameId, now);
+  }
+
+  /** ランクマッチの無効試合（準備未完了・開始前の離脱など）。レートは変動しない。 */
+  private cancel(gameId: string, reason: string, requeueIds: string[], pending: [string, string, number][]) {
+    const now = this.now();
+    this.bump(gameId, { state: 'CANCELLED', phase_deadline: null, finished_at: now, void_reason: reason }, pending, 'game_cancelled');
+    run(this.db, "DELETE FROM matchmaking_queue WHERE game_id = ?", gameId);
+    if (requeueIds.length) {
+      requeue(this.db, requeueIds, now);
+      for (const id of requeueIds) pending.push([`user:${id}`, 'requeued', 0]);
+    }
+  }
+
   private flush(pending: [string, string, number][]) {
     for (const [ch, ev, v] of pending) this.notify(ch, ev, v);
   }
@@ -242,7 +304,7 @@ export class GameEngine {
   tick() {
     const due = all(
       this.db,
-      `SELECT id, state FROM games WHERE state IN ('PREPARING','QUESTION_OPEN','REVEAL')
+      `SELECT id, state FROM games WHERE state IN ('MATCHED','PREPARING','QUESTION_OPEN','REVEAL')
          AND phase_deadline IS NOT NULL AND phase_deadline <= ?`,
       this.now(),
     );
@@ -252,7 +314,11 @@ export class GameEngine {
         tx(this.db, () => {
           const cur = get(this.db, 'SELECT state, phase_deadline FROM games WHERE id = ?', g.id)!;
           if (cur.state !== g.state || cur.phase_deadline == null || cur.phase_deadline > this.now()) return;
-          if (g.state === 'PREPARING') this.openRound(g.id, pending);
+          if (g.state === 'MATCHED') {
+            // 準備完了の期限切れ：無効試合とし、準備済みのプレイヤーは再検索に戻す（設計書 6.2）
+            const ready = all(this.db, "SELECT user_id FROM game_players WHERE game_id = ? AND ready = 1 AND status = 'active'", g.id);
+            this.cancel(g.id, '相手の準備が完了しなかったため無効試合になりました', ready.map((r) => r.user_id), pending);
+          } else if (g.state === 'PREPARING') this.openRound(g.id, pending);
           else if (g.state === 'QUESTION_OPEN') this.reveal(g.id, pending);
           else if (g.state === 'REVEAL') this.advance(g.id, pending);
         });
@@ -336,16 +402,45 @@ export class GameEngine {
     this.flush(pending);
   }
 
+  /** ランクマッチの準備完了。双方が揃ったら出題準備（画像の事前ロード時間）に進む。 */
+  markReady(gameId: string, userId: string) {
+    const pending: [string, string, number][] = [];
+    tx(this.db, () => {
+      const g = this.requirePlayer(gameId, userId);
+      if (g.state !== 'MATCHED') return;
+      run(this.db, 'UPDATE game_players SET ready = 1 WHERE game_id = ? AND user_id = ?', gameId, userId);
+      const notReady = get(this.db, 'SELECT COUNT(*) AS n FROM game_players WHERE game_id = ? AND ready = 0', gameId)!.n;
+      if (notReady === 0) {
+        this.bump(gameId, { state: 'PREPARING', phase_deadline: this.now() + TIMING.firstPrepareMs }, pending, 'round_preparing');
+      } else {
+        this.bump(gameId, {}, pending, 'player_ready');
+      }
+    });
+    this.flush(pending);
+  }
+
   leave(gameId: string, userId: string) {
     const pending: [string, string, number][] = [];
     tx(this.db, () => {
       const g = this.requirePlayer(gameId, userId);
-      if (g.state === 'FINISHED') return;
+      if (g.state === 'FINISHED' || g.state === 'CANCELLED') return;
+      if (g.mode === 'ranked' && g.state === 'MATCHED') {
+        // 開始前の取消は無効試合。相手は再検索に戻す。
+        const others = all(this.db, "SELECT user_id FROM game_players WHERE game_id = ? AND user_id <> ? AND status = 'active'", gameId, userId);
+        run(this.db, "UPDATE game_players SET status = 'left' WHERE game_id = ? AND user_id = ?", gameId, userId);
+        this.cancel(gameId, '相手が対戦開始前に退出したため無効試合になりました', others.map((r) => r.user_id), pending);
+        return;
+      }
       run(this.db, "UPDATE game_players SET status = 'left' WHERE game_id = ? AND user_id = ?", gameId, userId);
       const active = get(this.db, "SELECT COUNT(*) AS n FROM game_players WHERE game_id = ? AND status = 'active'", gameId)!.n;
+      if (g.mode === 'ranked' && active <= 1) {
+        // 対戦途中の離脱は敗北扱いとし、その時点で終了する（設計書 6.4）
+        this.finish(gameId, pending);
+        return;
+      }
       if (active === 0) {
         // 全員が離脱したら残りは未回答扱いのまま終了する
-        this.bump(gameId, { state: 'FINISHED', phase_deadline: null, finished_at: this.now() }, pending, 'game_finished');
+        this.finish(gameId, pending);
         return;
       }
       if (g.state === 'QUESTION_OPEN') {
@@ -375,10 +470,26 @@ export class GameEngine {
     );
     let lastPenalty = -1;
     let lastRank = 0;
+    const g = get(this.db, 'SELECT mode FROM games WHERE id = ?', gameId);
+    if (g?.mode === 'ranked') {
+      // ランクマッチでは途中離脱者は敗北扱いなので、累積点にかかわらず下位に並べる
+      rows.sort((x, y) => Number(x.status === 'left') - Number(y.status === 'left'));
+      rows.forEach((r) => {
+        if (r.status === 'left') r.penalty_total_key = 1e9 + r.penalty_total;
+      });
+    }
+    const ratings = new Map<string, number>(
+      g?.mode === 'ranked'
+        ? all(this.db, 'SELECT r.user_id, r.rating FROM player_ratings r JOIN game_players p ON p.user_id = r.user_id WHERE p.game_id = ?', gameId).map(
+            (r) => [r.user_id, r.rating],
+          )
+        : [],
+    );
     return rows.map((r, i) => {
-      if (r.penalty_total !== lastPenalty) {
+      const key = r.penalty_total_key ?? r.penalty_total;
+      if (key !== lastPenalty) {
         lastRank = i + 1;
-        lastPenalty = r.penalty_total;
+        lastPenalty = key;
       }
       return {
         user_id: r.user_id,
@@ -390,6 +501,8 @@ export class GameEngine {
         status: r.status,
         is_me: r.user_id === userId,
         rank: lastRank, // 累積ペナルティが同点なら同順位
+        ready: !!r.ready,
+        rating: ratings.get(r.user_id) ?? null,
       };
     });
   }
@@ -397,17 +510,26 @@ export class GameEngine {
   private publicRound(g: Row, gq: Row, userId: string): CurrentRound {
     const qv = get(
       this.db,
-      'SELECT v.question_text, c.name AS category FROM question_versions v JOIN categories c ON c.id = v.category_id WHERE v.id = ?',
+      `SELECT v.question_text, c.name AS category, q.visibility FROM question_versions v
+         JOIN categories c ON c.id = v.category_id JOIN questions q ON q.id = v.question_id WHERE v.id = ?`,
       gq.question_version_id,
     )!;
     const order: OrderEntry[] = JSON.parse(gq.option_order);
-    const images = new Map(
+    const optRows = new Map(
       all(
         this.db,
-        'SELECT o.id, i.storage_key FROM question_options o JOIN images i ON i.id = o.image_id WHERE o.question_version_id = ?',
+        `SELECT o.id, i.storage_key, e.name, e.model FROM question_options o JOIN entities e ON e.id = o.entity_id
+           LEFT JOIN images i ON i.id = o.image_id WHERE o.question_version_id = ?`,
         gq.question_version_id,
-      ).map((r) => [r.id, r.storage_key]),
+      ).map((r) => [r.id, r]),
     );
+    // 画像の選択肢は名称を正解発表まで出さない。文字だけの選択肢（ユーザー作問）は名称そのものが選択肢。
+    const publicOption = (pid: string, oid: string) => {
+      const r = optRows.get(oid)!;
+      return r.storage_key
+        ? { id: pid, image_url: `/media/${r.storage_key}.svg`, text: null, text_note: null }
+        : { id: pid, image_url: null, text: r.name as string, text_note: (r.model as string | null) ?? null };
+    };
     const mine = get(this.db, 'SELECT selected_option_id FROM game_answers WHERE game_question_id = ? AND user_id = ?', gq.id, userId);
     const answered = get(this.db, 'SELECT COUNT(*) AS n FROM game_answers WHERE game_question_id = ? AND selected_option_id IS NOT NULL', gq.id)!.n;
     return {
@@ -415,7 +537,8 @@ export class GameEngine {
       round_index: gq.round_index,
       category: qv.category,
       question_text: qv.question_text,
-      options: order.map((o) => ({ id: o.pid, image_url: `/media/${images.get(o.oid)}.svg` })),
+      source: qv.visibility === 'community' ? 'community' : 'official',
+      options: order.map((o) => publicOption(o.pid, o.oid)),
       opens_at: iso(gq.opens_at),
       deadline_at: iso(gq.deadline_at),
       my_answer: mine?.selected_option_id ?? null,
@@ -432,7 +555,7 @@ export class GameEngine {
         this.db,
         `SELECT o.id, e.name, e.model, f.metric, f.numeric_value, f.unit, f.source_url, f.source_evidence, i.storage_key
            FROM question_options o JOIN entities e ON e.id = o.entity_id JOIN entity_facts f ON f.id = o.fact_id
-           JOIN images i ON i.id = o.image_id WHERE o.question_version_id = ?`,
+           LEFT JOIN images i ON i.id = o.image_id WHERE o.question_version_id = ?`,
         gq.question_version_id,
       ).map((r) => [r.id, r]),
     );
@@ -449,7 +572,9 @@ export class GameEngine {
         const rl = role(o.oid);
         return {
           id: o.pid,
-          image_url: `/media/${r.storage_key}.svg`,
+          image_url: r.storage_key ? `/media/${r.storage_key}.svg` : null,
+          text: r.storage_key ? null : r.name,
+          text_note: r.storage_key ? null : r.model,
           role: rl,
           penalty: PENALTY[rl],
           entity_name: r.name,
@@ -491,7 +616,15 @@ export class GameEngine {
       current: showRound ? this.publicRound(g, gq, userId) : null,
       // 正解情報は REVEAL 状態になってから初めて返す
       reveal: g.state === 'REVEAL' ? this.revealData(gq) : null,
+      void_reason: g.void_reason ?? null,
+      set_title: this.setInfo(g.set_id)?.title ?? null,
     };
+  }
+
+  private setInfo(setId: string | null | undefined): { slug: string; title: string } | null {
+    if (!setId) return null;
+    const s = get(this.db, 'SELECT slug, title FROM question_sets WHERE id = ?', setId);
+    return s ? { slug: s.slug, title: s.title } : null;
   }
 
   result(gameId: string, userId: string): GameResult {
@@ -507,6 +640,9 @@ export class GameEngine {
       mode: g.mode,
       room_id: g.room_id,
       finished_at: iso(g.finished_at),
+      rating_changes: g.mode === 'ranked' ? ratingChanges(this.db, gameId) : null,
+      set_slug: this.setInfo(g.set_id)?.slug ?? null,
+      set_title: this.setInfo(g.set_id)?.title ?? null,
       players: this.players(gameId, userId, null),
       rounds: rounds.map((gq) => {
         const pub = this.publicRound(g, gq, userId);
@@ -538,8 +674,10 @@ export class GameEngine {
         gq.question_version_id,
       ).map((r) => [r.id, r]),
     );
-    return order.map((o) => {
-      const r = rows.get(o.oid)!;
+    // 文字だけの選択肢には画像クレジットがないので返さない
+    return order.flatMap((o) => {
+      const r = rows.get(o.oid);
+      if (!r) return [];
       return {
         option_id: o.pid,
         author: r.author,

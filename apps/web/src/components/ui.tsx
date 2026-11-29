@@ -3,8 +3,10 @@ import { Link } from 'react-router-dom';
 import QRCode from 'qrcode';
 import type { Credit } from '@mekiki/shared';
 import { api, errorMessage } from '../lib/api';
+import { useMe } from '../lib/hooks';
 
 export function Layout({ children, wide = false }: { children: ReactNode; wide?: boolean }) {
+  const { me } = useMe();
   return (
     <div className="shell">
       <header className="site-header">
@@ -16,13 +18,25 @@ export function Layout({ children, wide = false }: { children: ReactNode; wide?:
         </Link>
         <nav className="site-nav">
           <Link to="/solo">ソロ</Link>
-          <Link to="/friends">フレンド対戦</Link>
-          <Link to="/about">ルール</Link>
+          <Link to="/friends">フレンド</Link>
+          <Link to="/ranked">ランク</Link>
+          <Link to="/create">作問</Link>
+          {me?.kind === 'member' ? (
+            <Link to="/profile" className="nav-account" title="マイページ">
+              {me.nickname}
+            </Link>
+          ) : (
+            <Link to="/login" className="nav-account">
+              ログイン
+            </Link>
+          )}
         </nav>
       </header>
       <main className={wide ? 'main wide' : 'main'}>{children}</main>
       <footer className="site-footer">
         <span>MEKIKI（仮称）· 開発版</span>
+        <Link to="/ranking">ランキング</Link>
+        <Link to="/about">ルール</Link>
         <Link to="/about#credits">画像クレジット・権利について</Link>
         <Link to="/about#contact">お問い合わせ・権利侵害の申告</Link>
       </footer>

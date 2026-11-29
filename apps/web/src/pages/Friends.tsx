@@ -339,10 +339,15 @@ export function Match() {
     <Layout wide>
       {error && !view && (
         <div className="panel narrow">
-          <p className="error">{error.status === 403 ? 'この対戦には参加していません。対戦終了後に次の対戦から参加できます。' : error.message}</p>
-          <Link to="/friends" className="btn">
-            フレンド対戦へ
-          </Link>
+          <p className="error">{error.status === 403 ? 'この対戦には参加していません。' : error.message}</p>
+          <div className="row">
+            <Link to="/friends" className="btn">
+              フレンド対戦へ
+            </Link>
+            <Link to="/ranked" className="btn ghost">
+              ランクマッチへ
+            </Link>
+          </div>
         </div>
       )}
       {!view && !error && <Spinner />}

@@ -1,11 +1,38 @@
 import { Hono, type Context } from 'hono';
 import { formatValue, type Me } from '@mekiki/shared';
 import { all, get, iso, run, uuid, type DB } from './db.ts';
-import { bearer, createGuest, isAdminToken, sanitizeNickname, userFromToken, type User } from './auth.ts';
+import {
+  bearer,
+  changePassword,
+  createGuest,
+  isAdminToken,
+  login,
+  logout,
+  register,
+  sanitizeNickname,
+  userFromToken,
+  type User,
+} from './auth.ts';
+import { RankedService, ratingInfo } from './ranked.ts';
+import {
+  createDraft,
+  createQuestionSet,
+  deleteDraft,
+  deleteQuestionSet,
+  getQuestionSet,
+  listTemplates,
+  myQuestionSets,
+  myQuestions,
+  previewQuestion,
+  questionSetForPlay,
+  submitDraft,
+  updateDraft,
+} from './ugc.ts';
 import {
   HttpError,
   approveAssetsForVersion,
   createQuestion,
+  logReview,
   publishBlockers,
   suspendImage,
   transitionQuestion,
@@ -20,8 +47,8 @@ export const CHECKLIST_SIZE = 9; // 設計書 10.2 の承認チェックリス�
 
 type Env = { Variables: { user: User } };
 
-export function createApp(deps: { db: DB; engine: GameEngine; rooms: RoomService; adminToken: string }) {
-  const { db, engine, rooms, adminToken } = deps;
+export function createApp(deps: { db: DB; engine: GameEngine; rooms: RoomService; ranked: RankedService; adminToken: string }) {
+  const { db, engine, rooms, ranked, adminToken } = deps;
   const app = new Hono<Env>();
 
   app.onError((err, c) => {
@@ -57,10 +84,35 @@ export function createApp(deps: { db: DB; engine: GameEngine; rooms: RoomService
     return c.json({ token, user });
   });
 
-  app.get('/api/me', (c) => {
-    const u = requireUser(c);
-    return c.json({ id: u.id, nickname: u.nickname, kind: u.kind } satisfies Me);
+  const meView = (u: User): Me => ({
+    id: u.id,
+    nickname: u.nickname,
+    kind: u.kind,
+    username: u.kind === 'member' ? (get(db, 'SELECT username FROM credentials WHERE user_id = ?', u.id)?.username ?? null) : null,
+    rating: u.kind === 'member' ? ratingInfo(db, u.id) : null,
   });
+
+  const optionalUser = (c: Context<Env>) => userFromToken(db, bearer(c.req.header('Authorization')));
+
+  // 正式ログイン（設計書 15.1）。ゲストで登録した場合は同じプロフィールを昇格させる。
+  app.post('/api/auth/register', async (c) => {
+    const { token, user } = register(db, optionalUser(c), await body(c));
+    return c.json({ token, user: meView(user) }, 201);
+  });
+  app.post('/api/auth/login', async (c) => {
+    const { token, user } = login(db, await body(c));
+    return c.json({ token, user: meView(user) });
+  });
+  app.post('/api/auth/logout', (c) => {
+    logout(db, bearer(c.req.header('Authorization')));
+    return c.json({ ok: true });
+  });
+  app.post('/api/auth/password', async (c) => {
+    changePassword(db, requireUser(c), bearer(c.req.header('Authorization')), await body(c));
+    return c.json({ ok: true });
+  });
+
+  app.get('/api/me', (c) => c.json(meView(requireUser(c))));
 
   app.patch('/api/me', async (c) => {
     const u = requireUser(c);
@@ -73,7 +125,7 @@ export function createApp(deps: { db: DB; engine: GameEngine; rooms: RoomService
       nickname,
       u.id,
     );
-    return c.json({ id: u.id, nickname, kind: u.kind });
+    return c.json(meView({ ...u, nickname }));
   });
 
   // ---------- 公開情報 ----------
@@ -93,6 +145,21 @@ export function createApp(deps: { db: DB; engine: GameEngine; rooms: RoomService
     const category = typeof b.category === 'string' && b.category ? b.category : null;
     const count = [5, 10, 20].includes(b.count) ? b.count : 10;
     const timeLimit = b.time_limit_sec === 20 ? 20 : null; // 練習: 制限なし / チャレンジ: 20秒
+    if (typeof b.set_slug === 'string' && b.set_slug) {
+      // 問題セットに挑戦（設計書 7.4）。セット内の公開済み問題を順に出題する。
+      const set = questionSetForPlay(db, b.set_slug);
+      const id = engine.createGame({
+        mode: 'solo',
+        ownerId: u.id,
+        players: [u],
+        category: null,
+        count: set.questionIds.length,
+        timeLimitSec: timeLimit,
+        questionIds: set.questionIds,
+        setId: set.id,
+      });
+      return c.json({ game_id: id }, 201);
+    }
     const id = engine.createGame({ mode: 'solo', ownerId: u.id, players: [u], category, count, timeLimitSec: timeLimit });
     return c.json({ game_id: id }, 201);
   });
@@ -104,6 +171,14 @@ export function createApp(deps: { db: DB; engine: GameEngine; rooms: RoomService
   );
   app.post('/api/games/:id/next', (c) => {
     engine.soloNext(c.req.param('id'), requireUser(c).id);
+    return c.json({ ok: true });
+  });
+  app.post('/api/games/:id/ready', (c) => {
+    engine.markReady(c.req.param('id'), requireUser(c).id);
+    return c.json({ ok: true });
+  });
+  app.post('/api/games/:id/leave', (c) => {
+    engine.leave(c.req.param('id'), requireUser(c).id);
     return c.json({ ok: true });
   });
   app.get('/api/games/:id/result', (c) => c.json(engine.result(c.req.param('id'), requireUser(c).id)));
@@ -128,22 +203,41 @@ export function createApp(deps: { db: DB; engine: GameEngine; rooms: RoomService
     return c.json({ ok: true });
   });
 
-  // ---------- ランクマッチ（P1：未実装。認可のみ設計書 14.4.1 どおり） ----------
-  const ranked = (c: Context<Env>) => {
-    const u = userFromToken(db, bearer(c.req.header('Authorization')));
-    if (!u) return c.json({ error: 'ログインが必要です' }, 401);
-    if (u.kind !== 'member') return c.json({ error: 'ランクマッチには正式ログインが必要です（ゲストは参加できません）' }, 403);
-    return c.json({ error: 'ランクマッチは準備中です' }, 501);
-  };
-  app.post('/api/ranked/queue', ranked);
-  app.get('/api/ranked/queue', ranked);
-  app.delete('/api/ranked/queue', ranked);
+  // ---------- ランクマッチ（設計書 6 章）。未認証は401、ゲストは403（設計書 14.4.1） ----------
+  const member = (c: Context<Env>) => RankedService.requireMember(optionalUser(c));
+  app.post('/api/ranked/queue', (c) => c.json(ranked.enqueue(member(c))));
+  app.get('/api/ranked/queue', (c) => c.json(ranked.status(member(c))));
+  app.delete('/api/ranked/queue', (c) => c.json(ranked.cancel(member(c))));
+  app.get('/api/ranked/history', (c) => c.json({ history: ranked.history(member(c).id) }));
+  // ランキングは誰でも閲覧できる（レートを持つのは正式アカウントのみ）
+  app.get('/api/leaderboard', (c) => c.json(ranked.leaderboard(optionalUser(c)?.id ?? null)));
+
+  // ---------- ユーザー作問（設計書 7 章 / 14.2）。作問・申請は正式ログイン必須 ----------
+  app.get('/api/templates', (c) => c.json({ templates: listTemplates(db) }));
+  // 作問は文字だけの3択。公式問題の素材ライブラリはユーザーに公開しない（公式問題はプレイ以外で見られない）。
+  app.post('/api/questions/preview', async (c) => c.json(previewQuestion(db, member(c), await body(c))));
+  app.post('/api/questions', async (c) => c.json(createDraft(db, member(c), await body(c)), 201));
+  app.patch('/api/questions/:id', async (c) => c.json(updateDraft(db, member(c), c.req.param('id'), await body(c))));
+  app.post('/api/questions/:id/submit', (c) => c.json(submitDraft(db, member(c), c.req.param('id'))));
+  app.delete('/api/questions/:id', (c) => {
+    deleteDraft(db, member(c), c.req.param('id'));
+    return c.json({ ok: true });
+  });
+  app.get('/api/my/questions', (c) => c.json({ questions: myQuestions(db, member(c)) }));
+  app.post('/api/question-sets', async (c) => c.json(createQuestionSet(db, member(c), await body(c)), 201));
+  app.get('/api/my/question-sets', (c) => c.json({ sets: myQuestionSets(db, member(c)) }));
+  app.delete('/api/question-sets/:id', (c) => {
+    deleteQuestionSet(db, member(c), c.req.param('id'));
+    return c.json({ ok: true });
+  });
+  // 問題セットの概要は共有URLから誰でも見られる（ゲストも挑戦可能）
+  app.get('/api/challenges/:slug', (c) => c.json(getQuestionSet(db, c.req.param('slug'), requireUser(c).id)));
 
   // ---------- 通報 ----------
   app.post('/api/reports', async (c) => {
     const u = requireUser(c);
     const b = await body(c);
-    const types = ['question', 'image', 'user', 'rights'];
+    const types = ['question', 'image', 'user', 'rights', 'question_set'];
     if (!types.includes(b.target_type) || typeof b.target_id !== 'string' || typeof b.reason !== 'string' || !b.reason.trim()) {
       throw new HttpError(400, '通報内容が不正です');
     }
@@ -189,10 +283,11 @@ export function createApp(deps: { db: DB; engine: GameEngine; rooms: RoomService
     const status = c.req.query('status');
     const rows = all(
       db,
-      `SELECT v.id, v.question_text, v.review_status, v.created_at, c.name AS category, q.origin, t.template_key
+      `SELECT v.id, v.question_text, v.review_status, v.created_at, v.ranked_eligible, c.name AS category, q.origin, q.visibility,
+              t.template_key, p.nickname AS creator
          FROM question_versions v JOIN questions q ON q.id = v.question_id JOIN categories c ON c.id = v.category_id
-         JOIN question_templates t ON t.id = v.template_id
-        WHERE (? IS NULL OR v.review_status = ?) ORDER BY v.created_at DESC`,
+         JOIN question_templates t ON t.id = v.template_id LEFT JOIN profiles p ON p.id = q.creator_id
+        WHERE (? IS NULL OR v.review_status = ?) AND v.review_status <> 'DRAFT' ORDER BY v.created_at DESC`,
       status ?? null,
       status ?? null,
     );
@@ -214,9 +309,10 @@ export function createApp(deps: { db: DB; engine: GameEngine; rooms: RoomService
     const id = c.req.param('id');
     const v = get(
       db,
-      `SELECT v.*, c.name AS category, q.origin, t.template_key, t.comparison_operator, t.metric AS template_metric
+      `SELECT v.*, c.name AS category, q.origin, q.visibility, p.nickname AS creator, t.template_key, t.comparison_operator,
+              t.metric AS template_metric
          FROM question_versions v JOIN questions q ON q.id = v.question_id JOIN categories c ON c.id = v.category_id
-         JOIN question_templates t ON t.id = v.template_id WHERE v.id = ?`,
+         JOIN question_templates t ON t.id = v.template_id LEFT JOIN profiles p ON p.id = q.creator_id WHERE v.id = ?`,
       id,
     );
     if (!v) throw new HttpError(404, '問題が見つかりません');
@@ -224,14 +320,14 @@ export function createApp(deps: { db: DB; engine: GameEngine; rooms: RoomService
     const options = all(
       db,
       `SELECT o.id, o.display_order, e.name, e.model, f.metric, f.numeric_value, f.unit, f.source_url, f.source_evidence,
-              f.review_status AS fact_status, i.id AS image_id, i.storage_key, i.author, i.attribution_text, i.license_code,
+              f.review_status AS fact_status, o.image_id, i.storage_key, i.author, i.attribution_text, i.license_code,
               i.license_url, i.source_page_url, i.review_status AS image_status
          FROM question_options o JOIN entities e ON e.id = o.entity_id JOIN entity_facts f ON f.id = o.fact_id
-         JOIN images i ON i.id = o.image_id WHERE o.question_version_id = ? ORDER BY o.display_order`,
+         LEFT JOIN images i ON i.id = o.image_id WHERE o.question_version_id = ? ORDER BY o.display_order`,
       id,
     ).map((o) => ({
       ...o,
-      image_url: `/media/${o.storage_key}.svg`,
+      image_url: o.storage_key ? `/media/${o.storage_key}.svg` : null,
       value_display: formatValue(o.metric, o.numeric_value, o.unit),
       computed_role: o.id === validation.correct_key ? 'correct' : o.id === validation.severe_key ? 'severe' : validation.ok ? 'wrong' : null,
     }));
@@ -287,6 +383,40 @@ export function createApp(deps: { db: DB; engine: GameEngine; rooms: RoomService
       }
     });
     return c.json({ results });
+  });
+
+  /** 競技採用・解除（設計書 14.3）。公式採用とは独立して管理する（設計書 7.5） */
+  admin.post('/questions/:id/ranked-approval', async (c) => {
+    const id = c.req.param('id');
+    const eligible = (await body(c)).eligible === true;
+    const v = get(db, 'SELECT review_status FROM question_versions WHERE id = ?', id);
+    if (!v) throw new HttpError(404, '問題が見つかりません');
+    if (eligible && v.review_status !== 'PUBLISHED') throw new HttpError(409, '競技採用できるのは公開中の問題のみです');
+    run(db, 'UPDATE question_versions SET ranked_eligible = ? WHERE id = ?', eligible ? 1 : 0, id);
+    logReview(db, 'admin', 'question_version', id, eligible ? 'ranked_approve' : 'ranked_revoke', null);
+    return c.json({ ranked_eligible: eligible });
+  });
+
+  admin.get('/question-sets', (c) =>
+    c.json({
+      sets: all(
+        db,
+        `SELECT s.id, s.slug, s.title, s.description, s.review_status, s.created_at, p.nickname AS creator,
+                (SELECT COUNT(*) FROM question_set_items i WHERE i.set_id = s.id) AS question_count
+           FROM question_sets s JOIN profiles p ON p.id = s.creator_id WHERE s.review_status <> 'DELETED'
+          ORDER BY s.created_at DESC LIMIT 100`,
+      ).map((r) => ({ ...r, created_at: iso(r.created_at) })),
+    }),
+  );
+  admin.post('/question-sets/:id/:action{suspend|restore}', async (c) => {
+    const id = c.req.param('id');
+    const action = c.req.param('action');
+    const reason = String((await body(c)).reason ?? '').trim();
+    if (action === 'suspend' && !reason) throw new HttpError(400, '理由を入力してください');
+    const r = run(db, "UPDATE question_sets SET review_status = ? WHERE id = ? AND review_status <> 'DELETED'", action === 'suspend' ? 'SUSPENDED' : 'ACTIVE', id);
+    if (!r.changes) throw new HttpError(404, '問題セットが見つかりません');
+    logReview(db, 'admin', 'question_set', id, action, reason || null);
+    return c.json({ ok: true });
   });
 
   admin.get('/reports', (c) =>

@@ -185,10 +185,22 @@ export const SEED_QUESTIONS: (QuestionInput & { status?: 'PUBLISHED' | 'PENDING_
   },
 ];
 
+/** 開発用：公開済みの公式サンプル問題を競技用（ランクマッチ）にも承認する */
+function markSeedRankedEligible(db: DB) {
+  db.prepare(
+    `UPDATE question_versions SET ranked_eligible = 1 WHERE review_status = 'PUBLISHED'
+       AND question_id IN (SELECT id FROM questions WHERE origin = 'dev_seed')`,
+  ).run();
+}
+
 export function seedIfEmpty(db: DB) {
   ensureTaxonomy(db);
   const existing = get(db, 'SELECT COUNT(*) AS n FROM questions');
-  if (existing && existing.n > 0) return false;
+  if (existing && existing.n > 0) {
+    // 旧バージョンで作成したDB向け：競技承認済みが1問もなければサンプルを承認する
+    if (!get(db, 'SELECT 1 FROM question_versions WHERE ranked_eligible = 1 LIMIT 1')) markSeedRankedEligible(db);
+    return false;
+  }
   for (const q of SEED_QUESTIONS) {
     const { status = 'PUBLISHED', ...input } = q;
     // 比較条件不一致の検出例：1件目だけ year_basis を変えた事実として登録する
@@ -202,5 +214,6 @@ export function seedIfEmpty(db: DB) {
     }
     createQuestion(db, input, { origin: 'dev_seed', status, assetsApproved: true, reviewer: 'seed' });
   }
+  markSeedRankedEligible(db);
   return true;
 }

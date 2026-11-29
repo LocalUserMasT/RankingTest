@@ -25,8 +25,9 @@ export const ROOM_LIMITS = { minPlayers: 2, maxPlayers: 8 } as const;
 export const QUESTION_COUNTS = [5, 10, 20] as const;
 export const FRIEND_TIME_LIMITS = [10, 20, 30] as const;
 
-export type GameMode = 'solo' | 'friend';
-export type GameState = 'PREPARING' | 'QUESTION_OPEN' | 'REVEAL' | 'FINISHED';
+export type GameMode = 'solo' | 'friend' | 'ranked';
+/** MATCHED/CANCELLED はランクマッチのみ（双方の準備完了待ち・無効試合） */
+export type GameState = 'MATCHED' | 'PREPARING' | 'QUESTION_OPEN' | 'REVEAL' | 'FINISHED' | 'CANCELLED';
 export type RoomStatus = 'WAITING' | 'IN_GAME' | 'CLOSED';
 export type ReviewStatus =
   | 'DRAFT'
@@ -41,6 +42,180 @@ export interface Me {
   id: string;
   nickname: string;
   kind: 'guest' | 'member';
+  username?: string | null;
+  rating?: RatingInfo | null;
+}
+
+// ---------- ランクマッチ（設計書 6 章） ----------
+
+export const RANKED = {
+  initialRating: 1500,
+  kFactor: 32,
+  questionCount: 10,
+  timeLimitSec: 20,
+  revealSec: 8,
+  readyTimeoutSec: 20,
+  baseRange: 100,
+  rangeStep: 50, // 10秒ごとに拡張
+  rangeStepSec: 10,
+  maxRange: 400,
+} as const;
+
+export const RANK_TIERS = [
+  { name: 'MASTER', min: 2200 },
+  { name: 'DIAMOND', min: 2000 },
+  { name: 'PLATINUM', min: 1800 },
+  { name: 'GOLD', min: 1500 },
+  { name: 'SILVER', min: 1200 },
+  { name: 'BRONZE', min: -Infinity },
+] as const;
+
+export function rankTier(rating: number): string {
+  return RANK_TIERS.find((t) => rating >= t.min)!.name;
+}
+
+/** Elo の期待勝率（設計書 6.3） */
+export function eloExpected(ra: number, rb: number): number {
+  return 1 / (1 + 10 ** ((rb - ra) / 400));
+}
+
+/** score: 勝ち=1 / 引き分け=0.5 / 負け=0 */
+export function eloDelta(ra: number, rb: number, score: 0 | 0.5 | 1, k: number = RANKED.kFactor): number {
+  return Math.round(k * (score - eloExpected(ra, rb)));
+}
+
+export interface RatingInfo {
+  rating: number;
+  tier: string;
+  wins: number;
+  losses: number;
+  draws: number;
+  match_count: number;
+}
+
+export type QueueStatus = 'IDLE' | 'WAITING' | 'MATCHED';
+
+export interface QueueView {
+  status: QueueStatus;
+  rating: RatingInfo;
+  waited_sec: number;
+  range: number;
+  game_id: string | null;
+  waiting_players: number;
+}
+
+export interface RatingChange {
+  user_id: string;
+  nickname: string;
+  before: number;
+  after: number;
+  delta: number;
+  outcome: 'win' | 'loss' | 'draw';
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  user_id: string;
+  nickname: string;
+  rating: number;
+  tier: string;
+  wins: number;
+  losses: number;
+  draws: number;
+  is_me: boolean;
+}
+
+export interface RankedHistoryEntry {
+  game_id: string;
+  finished_at: string | null;
+  opponent: string;
+  outcome: 'win' | 'loss' | 'draw';
+  before: number;
+  after: number;
+  delta: number;
+}
+
+// ---------- ユーザー作問（設計書 7 章） ----------
+
+export interface TemplateInfo {
+  key: string;
+  label: string;
+  metric: string;
+  operator: 'max' | 'min';
+}
+
+/**
+ * ユーザー作問の比較条件。3つの選択肢すべてに同じ条件を適用するので、条件の不一致は起こらない。
+ * 価格テンプレートは price_type と currency、年テンプレートは year_basis を使う。
+ */
+export interface UserQuestionContext {
+  price_type?: 'original_msrp' | 'msrp' | 'auction_with_premium';
+  currency?: 'JPY' | 'USD';
+  year_basis?: 'release' | 'completion';
+}
+
+export const PRICE_TYPE_LABEL: Record<NonNullable<UserQuestionContext['price_type']>, string> = {
+  original_msrp: '発売当時の価格',
+  msrp: '現在の参考小売価格',
+  auction_with_premium: '落札価格（手数料込み）',
+};
+
+export const YEAR_BASIS_LABEL: Record<NonNullable<UserQuestionContext['year_basis']>, string> = {
+  release: '発売・制作年',
+  completion: '完成年',
+};
+
+/** 作問者が入力する文字だけの選択肢（画像は今後の機能として追加予定） */
+export interface UserOptionInput {
+  name: string;
+  note?: string | null;
+  value: number | null;
+  source_url?: string | null;
+}
+
+export interface PreviewOption {
+  name: string;
+  note: string | null;
+  value_display: string;
+  role: OptionRole | null;
+}
+
+export interface QuestionPreview {
+  question_text: string;
+  comparison_note: string;
+  options: PreviewOption[];
+  errors: string[];
+  warnings: string[];
+}
+
+export interface MyQuestion {
+  version_id: string;
+  question_text: string;
+  category: string;
+  category_slug: string;
+  template_key: string;
+  status: ReviewStatus;
+  explanation: string;
+  context: UserQuestionContext;
+  options: (UserOptionInput & { value_display: string })[];
+  review_reason: string | null;
+  plays: number;
+  correct_rate: number | null;
+  ranked_eligible: boolean;
+  created_at: string | null;
+}
+
+export interface QuestionSetSummary {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  question_count: number;
+  playable_count: number;
+  creator: string;
+  status: 'ACTIVE' | 'SUSPENDED';
+  is_mine: boolean;
+  created_at: string | null;
 }
 
 export interface Category {
@@ -49,9 +224,14 @@ export interface Category {
   question_count: number;
 }
 
+/**
+ * 選択肢。公式問題は画像（名称は正解発表まで非公開）、ユーザー作問は文字（text が選択肢そのもの）。
+ */
 export interface PublicOption {
   id: string;
-  image_url: string;
+  image_url: string | null;
+  text: string | null;
+  text_note: string | null;
 }
 
 export interface RevealOption extends PublicOption {
@@ -76,6 +256,8 @@ export interface CurrentRound {
   round_index: number;
   category: string;
   question_text: string;
+  /** 公式問題かコミュニティ問題か（設計書 7.5 の区別表示） */
+  source: 'official' | 'community';
   options: PublicOption[];
   opens_at: string | null;
   deadline_at: string | null;
@@ -101,6 +283,8 @@ export interface PlayerView {
   status: 'active' | 'left';
   is_me: boolean;
   rank?: number;
+  ready?: boolean;
+  rating?: number | null;
 }
 
 export interface GameView {
@@ -117,6 +301,8 @@ export interface GameView {
   players: PlayerView[];
   current: CurrentRound | null;
   reveal: RoundReveal | null;
+  void_reason: string | null;
+  set_title: string | null;
 }
 
 export interface ResultRound {
@@ -135,6 +321,9 @@ export interface GameResult {
   players: PlayerView[];
   rounds: ResultRound[];
   finished_at: string | null;
+  rating_changes: RatingChange[] | null;
+  set_slug: string | null;
+  set_title: string | null;
 }
 
 export interface RoomSettings {

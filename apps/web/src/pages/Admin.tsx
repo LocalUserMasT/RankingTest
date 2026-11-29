@@ -46,7 +46,7 @@ const SAMPLE_IMPORT = JSON.stringify(
   2,
 );
 
-type Tab = 'queue' | 'all' | 'import' | 'reports';
+type Tab = 'queue' | 'all' | 'import' | 'reports' | 'sets';
 
 export default function Admin() {
   const [token, setToken] = useState(sessionStorage.getItem(TOKEN_KEY) ?? '');
@@ -133,6 +133,7 @@ export default function Admin() {
               ['all', 'すべての問題'],
               ['import', 'AI候補の取り込み'],
               ['reports', '通報'],
+              ['sets', '問題セット'],
             ] as [Tab, string][]
           ).map(([k, l]) => (
             <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>
@@ -162,6 +163,7 @@ export default function Admin() {
         )}
         {tab === 'import' && <ImportPanel token={token} onDone={loadDash} />}
         {tab === 'reports' && <Reports token={token} />}
+        {tab === 'sets' && <QuestionSets token={token} />}
       </div>
     </Layout>
   );
@@ -192,7 +194,8 @@ function QuestionList({
             <span className={`status s-${q.review_status}`}>{STATUS_LABEL[q.review_status]}</span>
             <span className="q-text">{q.question_text}</span>
             <span className="muted small">
-              {q.category} ・ {q.origin}
+              {q.category} ・ {q.origin === 'user' ? `ユーザー作問（${q.creator ?? '不明'}）` : q.origin}
+              {q.ranked_eligible ? <span className="tag">競技</span> : null}
               {q.errors > 0 && <span className="err-count"> エラー{q.errors}</span>}
               {q.warnings > 0 && <span className="warn-count"> 警告{q.warnings}</span>}
               {q.blockers > 0 && q.review_status !== 'PUBLISHED' && <span className="err-count"> 公開不可{q.blockers}</span>}
@@ -237,11 +240,18 @@ function QuestionDetail({ token, id, onChanged }: { token: string; id: string; o
   return (
     <div className="panel q-detail">
       <p className="muted small">
-        {q.category} ・ テンプレート {q.template_key}（{q.comparison_operator}）・ 由来 {q.origin} ・ v{q.version}
+        {q.category} ・ テンプレート {q.template_key}（{q.comparison_operator}）・ 由来 {q.origin}
+        {q.creator && `（作問者：${q.creator}）`} ・ {q.visibility === 'community' ? 'コミュニティ問題' : '公式問題'} ・ v{q.version}
       </p>
       <h2>{q.question_text}</h2>
       <p>
         状態：<span className={`status s-${status}`}>{STATUS_LABEL[status]}</span>
+        {' ・ '}ランクマッチ：{q.ranked_eligible ? <strong>競技採用中</strong> : '対象外'}
+        {status === 'PUBLISHED' && (
+          <button className="btn small ghost" onClick={() => act('ranked-approval', { eligible: !q.ranked_eligible })}>
+            {q.ranked_eligible ? '競技採用を解除' : '競技用に採用'}
+          </button>
+        )}
       </p>
       <p className="small">
         比較条件：<code>{JSON.stringify(q.comparison_context)}</code>
@@ -250,7 +260,7 @@ function QuestionDetail({ token, id, onChanged }: { token: string; id: string; o
       <div className="admin-options">
         {q.options.map((o: any) => (
           <div key={o.id} className={`admin-option ${o.computed_role ?? ''}`}>
-            <img src={o.image_url} alt="" />
+            {o.image_url ? <img src={o.image_url} alt="" /> : <div className="text-thumb">文字のみ（画像なし）</div>}
             <p className="entity">{o.name}</p>
             <p className="muted small">{o.model}</p>
             <p className="value">{o.value_display}</p>
@@ -298,7 +308,7 @@ function QuestionDetail({ token, id, onChanged }: { token: string; id: string; o
         <>
           {q.options.some((o: any) => o.image_status !== 'APPROVED' || o.fact_status !== 'APPROVED') && (
             <button className="btn small" onClick={() => act('approve-assets', {})}>
-              素材（事実・画像）を確認済みとして承認
+              素材（値・出典・画像）を確認済みとして承認
             </button>
           )}
           <h3>承認チェックリスト</h3>
@@ -437,6 +447,61 @@ function Reports({ token }: { token: string }) {
               <td>{r.target_id}</td>
               <td>{r.reason}</td>
               <td>{r.status}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function QuestionSets({ token }: { token: string }) {
+  const [rows, setRows] = useState<any[] | null>(null);
+  const [msg, setMsg] = useState('');
+  const load = useCallback(() => adminApi<{ sets: any[] }>('/question-sets', token).then((r) => setRows(r.sets)), [token]);
+  useEffect(() => {
+    load();
+  }, [load]);
+  const act = async (id: string, action: 'suspend' | 'restore') => {
+    const reason = action === 'suspend' ? window.prompt('停止理由') : '';
+    if (action === 'suspend' && !reason) return;
+    try {
+      await adminApi(`/question-sets/${id}/${action}`, token, 'POST', { reason });
+      setMsg('更新しました');
+      load();
+    } catch (e) {
+      setMsg(errorMessage(e));
+    }
+  };
+  return (
+    <div className="panel">
+      <h2>問題セット</h2>
+      {msg && <p className="muted small">{msg}</p>}
+      {rows?.length === 0 && <p className="muted">問題セットはありません</p>}
+      <table className="ranking">
+        <tbody>
+          {rows?.map((r) => (
+            <tr key={r.id}>
+              <td>
+                <a href={`/challenge/${r.slug}`} target="_blank" rel="noreferrer">
+                  {r.title}
+                </a>
+                {r.description && <div className="muted small">{r.description}</div>}
+              </td>
+              <td className="small">{r.creator}</td>
+              <td>{r.question_count}問</td>
+              <td>{r.review_status}</td>
+              <td>
+                {r.review_status === 'ACTIVE' ? (
+                  <button className="btn small ghost" onClick={() => act(r.id, 'suspend')}>
+                    停止
+                  </button>
+                ) : (
+                  <button className="btn small ghost" onClick={() => act(r.id, 'restore')}>
+                    再開
+                  </button>
+                )}
+              </td>
             </tr>
           ))}
         </tbody>
