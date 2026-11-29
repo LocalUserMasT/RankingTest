@@ -7,7 +7,11 @@ import { SoloPlay, SoloSetup } from './pages/Solo';
 import { FriendsEntry, Lobby, Match, RoomInvite } from './pages/Friends';
 import Result from './pages/Result';
 import Admin from './pages/Admin';
-import { About, Create, NotFound, Ranked } from './pages/Misc';
+import { About, NotFound } from './pages/Misc';
+import { Login, Profile } from './pages/Account';
+import { Ranked, Ranking } from './pages/Ranked';
+import { Create } from './pages/Create';
+import { Challenge, MyQuestions } from './pages/MyQuestions';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -22,7 +26,12 @@ createRoot(document.getElementById('root')!).render(
         <Route path="/match/:matchId" element={<Match />} />
         <Route path="/result/:gameId" element={<Result />} />
         <Route path="/ranked" element={<Ranked />} />
+        <Route path="/ranking" element={<Ranking />} />
+        <Route path="/login" element={<Login />} />
+        <Route path="/profile" element={<Profile />} />
         <Route path="/create" element={<Create />} />
+        <Route path="/my/questions" element={<MyQuestions />} />
+        <Route path="/challenge/:slug" element={<Challenge />} />
         <Route path="/about" element={<About />} />
         <Route path="/admin" element={<Admin />} />
         <Route path="*" element={<NotFound />} />

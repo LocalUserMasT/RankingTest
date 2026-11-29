@@ -95,7 +95,7 @@ CREATE TABLE IF NOT EXISTS question_options (
   id TEXT PRIMARY KEY,
   question_version_id TEXT NOT NULL REFERENCES question_versions(id),
   entity_id TEXT NOT NULL REFERENCES entities(id),
-  image_id TEXT NOT NULL REFERENCES images(id),
+  image_id TEXT REFERENCES images(id), -- ユーザー作問（文字のみ）は NULL
   fact_id TEXT NOT NULL REFERENCES entity_facts(id),
   display_order INTEGER NOT NULL,
   UNIQUE (question_version_id, entity_id)
@@ -204,6 +204,82 @@ CREATE TABLE IF NOT EXISTS game_answers (
   UNIQUE (game_question_id, user_id)
 );
 
+-- ---------- 正式ログイン（設計書 15.1） ----------
+CREATE TABLE IF NOT EXISTS credentials (
+  user_id TEXT PRIMARY KEY REFERENCES profiles(id),
+  username TEXT NOT NULL UNIQUE, -- 小文字に正規化して保存
+  password_hash TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+-- 正式アカウントのセッション。端末ごとに発行し、トークンはハッシュのみ保存する。
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES profiles(id),
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  last_used_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+
+-- ---------- ランクマッチ（設計書 6 章 / 13.2 / 13.4） ----------
+CREATE TABLE IF NOT EXISTS player_ratings (
+  user_id TEXT PRIMARY KEY REFERENCES profiles(id),
+  rating INTEGER NOT NULL,
+  wins INTEGER NOT NULL DEFAULT 0,
+  losses INTEGER NOT NULL DEFAULT 0,
+  draws INTEGER NOT NULL DEFAULT 0,
+  match_count INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ratings_rating ON player_ratings(rating DESC);
+
+CREATE TABLE IF NOT EXISTS rating_history (
+  id TEXT PRIMARY KEY,
+  match_id TEXT NOT NULL REFERENCES games(id),
+  user_id TEXT NOT NULL REFERENCES profiles(id),
+  opponent_id TEXT NOT NULL REFERENCES profiles(id),
+  outcome TEXT NOT NULL,
+  before_rating INTEGER NOT NULL,
+  after_rating INTEGER NOT NULL,
+  delta INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE (match_id, user_id)
+);
+
+-- user_id が主キーなので有効な待機エントリはユーザーごとに1件
+CREATE TABLE IF NOT EXISTS matchmaking_queue (
+  user_id TEXT PRIMARY KEY REFERENCES profiles(id),
+  rating_snapshot INTEGER NOT NULL,
+  queued_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  game_id TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_queue_status ON matchmaking_queue(status, rating_snapshot);
+
+-- ---------- ユーザー作問（設計書 7 章） ----------
+CREATE TABLE IF NOT EXISTS question_sets (
+  id TEXT PRIMARY KEY,
+  creator_id TEXT NOT NULL REFERENCES profiles(id),
+  slug TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL,
+  visibility TEXT NOT NULL DEFAULT 'unlisted',
+  review_status TEXT NOT NULL DEFAULT 'ACTIVE',
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS question_set_items (
+  set_id TEXT NOT NULL REFERENCES question_sets(id),
+  question_version_id TEXT NOT NULL REFERENCES question_versions(id),
+  position INTEGER NOT NULL,
+  PRIMARY KEY (set_id, position),
+  UNIQUE (set_id, question_version_id)
+);
+
+
 CREATE TABLE IF NOT EXISTS reports (
   id TEXT PRIMARY KEY,
   reporter_id TEXT,
@@ -220,11 +296,68 @@ export function openDb(path: string): DB {
   const db = new DatabaseSync(path);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;');
   db.exec(SCHEMA);
+  migrate(db);
   return db;
 }
 
+/** 既存DBへの列追加（CREATE TABLE IF NOT EXISTS では列が増えないため） */
+function ensureColumn(db: DB, table: string, column: string, ddl: string) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Row[];
+  if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+}
+
+function migrate(db: DB) {
+  ensureColumn(db, 'games', 'rated_at', 'INTEGER');
+  ensureColumn(db, 'games', 'void_reason', 'TEXT');
+  ensureColumn(db, 'games', 'set_id', 'TEXT');
+  ensureColumn(db, 'game_players', 'ready', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'entities', 'owner_id', 'TEXT'); // ユーザー作問で作られた対象の作成者
+  db.exec('CREATE INDEX IF NOT EXISTS idx_questions_creator ON questions(creator_id)');
+
+  // v0.3 開発途中の DB：ログインIDをメールアドレスからユーザー名へ変更
+  const cred = db.prepare('PRAGMA table_info(credentials)').all() as Row[];
+  if (cred.some((c) => c.name === 'email') && !cred.some((c) => c.name === 'username')) {
+    db.exec('ALTER TABLE credentials RENAME COLUMN email TO username');
+  }
+
+  // 文字だけの選択肢のため question_options.image_id を NULL 許容にする（SQLite は制約変更不可なので作り直す）
+  const opt = db.prepare('PRAGMA table_info(question_options)').all() as Row[];
+  if (opt.find((c) => c.name === 'image_id')?.notnull) {
+    db.exec('PRAGMA foreign_keys = OFF');
+    db.exec(`BEGIN;
+      CREATE TABLE question_options_new (
+        id TEXT PRIMARY KEY,
+        question_version_id TEXT NOT NULL REFERENCES question_versions(id),
+        entity_id TEXT NOT NULL REFERENCES entities(id),
+        image_id TEXT REFERENCES images(id),
+        fact_id TEXT NOT NULL REFERENCES entity_facts(id),
+        display_order INTEGER NOT NULL,
+        UNIQUE (question_version_id, entity_id)
+      );
+      INSERT INTO question_options_new (id, question_version_id, entity_id, image_id, fact_id, display_order)
+        SELECT id, question_version_id, entity_id, image_id, fact_id, display_order FROM question_options;
+      DROP TABLE question_options;
+      ALTER TABLE question_options_new RENAME TO question_options;
+      COMMIT;`);
+    db.exec('PRAGMA foreign_keys = ON');
+  }
+}
+
+const depth = new WeakMap<DB, number>();
+
+/** トランザクション。入れ子で呼ばれた場合は外側のトランザクションに参加する。 */
 export function tx<T>(db: DB, fn: () => T): T {
+  const d = depth.get(db) ?? 0;
+  if (d > 0) {
+    depth.set(db, d + 1);
+    try {
+      return fn();
+    } finally {
+      depth.set(db, d);
+    }
+  }
   db.exec('BEGIN IMMEDIATE');
+  depth.set(db, 1);
   try {
     const result = fn();
     db.exec('COMMIT');
@@ -232,6 +365,8 @@ export function tx<T>(db: DB, fn: () => T): T {
   } catch (e) {
     db.exec('ROLLBACK');
     throw e;
+  } finally {
+    depth.set(db, 0);
   }
 }
 

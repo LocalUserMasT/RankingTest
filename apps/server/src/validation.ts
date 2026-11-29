@@ -19,7 +19,7 @@ export interface ValidationResult {
 }
 
 /** 比較可能性の判定に使う文脈キー。値の単位・市場・価格種別などが揃っていること。 */
-const CONTEXT_KEYS = ['metric', 'price_type', 'market', 'currency', 'tax_included', 'year_basis'];
+export const CONTEXT_KEYS =['metric', 'price_type', 'market', 'currency', 'tax_included', 'year_basis'];
 
 export function validateQuestion(
   options: ValidationOption[],

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ensureSession } from './api';
+import { AUTH_EVENT, ensureSession } from './api';
 
 type Listener = (event: string) => void;
 
@@ -12,6 +12,14 @@ class RealtimeClient {
   private timer: number | undefined;
   connected = false;
   private statusListeners = new Set<(c: boolean) => void>();
+
+  constructor() {
+    // ログイン・ログアウトでセッションが変わったら新しいトークンで接続し直す
+    window.addEventListener(AUTH_EVENT, () => {
+      this.retry = 0;
+      this.ws?.close();
+    });
+  }
 
   subscribe(channel: string, fn: Listener) {
     if (!this.listeners.has(channel)) this.listeners.set(channel, new Set());
@@ -64,7 +72,8 @@ class RealtimeClient {
       this.setConnected(false);
       this.ws = null;
       if (this.listeners.size === 0) return;
-      const delay = Math.min(10_000, 500 * 2 ** this.retry++);
+      const delay = this.retry === 0 ? 100 : Math.min(10_000, 500 * 2 ** this.retry);
+      this.retry++;
       window.clearTimeout(this.timer);
       this.timer = window.setTimeout(() => this.connect(), delay);
     };

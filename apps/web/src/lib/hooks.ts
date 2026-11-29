@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { GameView, Me, RoomView } from '@mekiki/shared';
-import { api, ApiError } from './api';
+import { api, ApiError, AUTH_EVENT } from './api';
 import { useChannel } from './realtime';
 
 /** サーバー時刻とのずれ（ms）。カウントダウンはサーバーの締切時刻を表示するだけ。 */
@@ -100,17 +100,26 @@ export function useCountdown(deadlineIso: string | null | undefined): number | n
 let meCache: Me | null = null;
 export function useMe() {
   const [me, setMe] = useState<Me | null>(meCache);
-  useEffect(() => {
-    api.get<Me>('/api/me').then((m) => {
-      meCache = m;
-      setMe(m);
-    });
+  const reload = useCallback(() => {
+    api
+      .get<Me>('/api/me')
+      .then((m) => {
+        meCache = m;
+        setMe(m);
+      })
+      .catch(() => {});
   }, []);
+  useEffect(() => {
+    reload();
+    // ログイン・ログアウト時に再取得
+    window.addEventListener(AUTH_EVENT, reload);
+    return () => window.removeEventListener(AUTH_EVENT, reload);
+  }, [reload]);
   const rename = async (nickname: string) => {
     const m = await api.patch<Me>('/api/me', { nickname });
     meCache = m;
     setMe(m);
     return m;
   };
-  return { me, rename };
+  return { me, rename, reload };
 }

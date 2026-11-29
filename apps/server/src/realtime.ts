@@ -14,6 +14,7 @@ export class RealtimeHub {
     const wss = new WebSocketServer({ server: server as any, path: '/ws' });
     wss.on('connection', (ws, req) => {
       const url = new URL(req.url ?? '/ws', 'http://localhost');
+      // 認証はトークン文字列のみ。ゲスト・正式アカウントのどちらのセッションでも接続できる。
       const user = userFromToken(this.db, url.searchParams.get('token'));
       if (!user) {
         ws.close(4401, 'unauthorized');
@@ -49,6 +50,8 @@ export class RealtimeHub {
   private canSubscribe(user: User, channel: string): boolean {
     const [kind, id] = channel.split(':');
     if (!id) return false;
+    // 本人宛ての通知（マッチ成立など）
+    if (kind === 'user') return id === user.id;
     if (kind === 'room') {
       return !!get(this.db, 'SELECT 1 FROM room_members WHERE room_id = ? AND user_id = ? AND left_at IS NULL', id, user.id);
     }

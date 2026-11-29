@@ -315,3 +315,81 @@ code { font-size: 0.85em; word-break: break-all; }
   .play .actions:has(.btn.large) { position: sticky; bottom: 0; padding: 0.7rem 0 calc(0.7rem + env(safe-area-inset-bottom)); background: linear-gradient(transparent, var(--paper) 30%); margin: 0; }
 }
 @media (hover: none) { .kbd-hint { display: none; } }
+
+/* ---------- 正式ログイン・ランクマッチ・作問（v0.3） ---------- */
+.site-nav { flex-wrap: wrap; align-items: center; }
+.nav-account { border: 1px solid var(--line); border-radius: 999px; padding: 0.15em 0.8em; max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.form { display: grid; gap: 0.9rem; margin: 1rem 0; }
+.form label { display: grid; gap: 0.3rem; font-weight: 600; font-size: 0.92rem; }
+.form label small { font-weight: 400; }
+.form.inline { grid-template-columns: 1fr auto; align-items: end; }
+.form h3 { margin: 0.5rem 0 0; }
+.form .check { display: flex; gap: 0.5rem; align-items: baseline; font-weight: 400; }
+.form .check input { width: auto; }
+.row.spread { justify-content: space-between; align-items: center; }
+.grow { flex: 1; min-width: 0; }
+.bullets { padding-left: 1.2em; line-height: 1.7; }
+.plus { color: var(--correct); font-weight: 700; }
+.minus { color: var(--severe); font-weight: 700; }
+.tag.community { border-color: var(--wrong); color: var(--wrong); margin-left: 0.4em; }
+
+.rating-card { display: inline-grid; justify-items: center; gap: 0.2rem; padding: 0.9rem 1.6rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper-2); margin: 0.5rem 0 1rem; }
+.rating-card .tier { font-size: 0.75rem; letter-spacing: 0.2em; font-weight: 700; color: var(--accent); }
+.rating-num { font-family: var(--serif); font-size: 2.4rem; line-height: 1; }
+.queue-box { display: grid; justify-items: center; gap: 0.6rem; padding: 1rem 0; }
+.ranking.compact { max-width: 320px; margin: 1rem 0; }
+.versus { display: grid; grid-template-columns: 1fr auto 1fr; gap: 1rem; align-items: center; margin: 1.2rem 0; }
+.versus > div { display: grid; justify-items: center; gap: 0.3rem; }
+.versus .vs { font-family: var(--serif); font-size: 1.6rem; color: var(--accent); }
+.outcome { display: grid; justify-items: center; gap: 0.2rem; margin: 0.4rem 0 0.8rem; }
+.outcome strong { font-family: var(--serif); font-size: 1.8rem; }
+.outcome.win strong { color: var(--correct); }
+.outcome.loss strong { color: var(--severe); }
+
+.search { max-width: 220px; }
+.material-group { margin: 1rem 0; }
+.material-group.dim { opacity: 0.45; }
+.material-group h3 { color: var(--ink-2); margin: 0 0 0.4rem; font-weight: 600; }
+.material-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 0.6rem; }
+.material { position: relative; display: grid; gap: 0.2rem; text-align: left; background: var(--card); border: 2px solid var(--line); border-radius: 10px; padding: 0.4rem; cursor: pointer; font: inherit; color: inherit; }
+.material img { border-radius: 6px; aspect-ratio: 4/3; object-fit: cover; width: 100%; }
+.material .entity { font-weight: 600; font-size: 0.85rem; }
+.material.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.material:disabled { cursor: not-allowed; opacity: 0.5; }
+.pick-no { position: absolute; top: 0.3rem; left: 0.3rem; background: var(--accent); color: var(--accent-ink); border-radius: 999px; width: 1.6em; height: 1.6em; display: grid; place-items: center; font-weight: 700; font-size: 0.8rem; }
+.preview { border-top: 1px solid var(--line); margin-top: 1rem; padding-top: 1rem; }
+.review-option.severe { border-color: var(--severe); }
+.review-option.wrong { border-color: var(--wrong); }
+
+.my-questions, .set-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.6rem; }
+.my-questions li, .set-list li { display: flex; gap: 0.8rem; align-items: center; border: 1px solid var(--line); border-radius: 10px; padding: 0.6rem; flex-wrap: wrap; }
+.my-questions p { margin: 0.15rem 0; }
+.my-questions .q { font-weight: 600; }
+.thumbs { display: flex; gap: 0.2rem; }
+.thumbs img { width: 52px; height: 40px; object-fit: cover; border-radius: 4px; }
+.s-DRAFT, .s-APPROVED { color: var(--ink-2); }
+.url-box { word-break: break-all; font-size: 0.85rem; background: var(--paper-2); padding: 0.5rem; border-radius: 6px; }
+@media (max-width: 640px) {
+  .form.inline { grid-template-columns: 1fr; }
+  .versus { grid-template-columns: 1fr; }
+}
+.ranking th { white-space: nowrap; }
+
+/* ---------- 文字だけの選択肢（ユーザー作問） ---------- */
+.option.text-only .option-hit { min-height: 9rem; }
+.text-card { display: grid; place-items: center; align-content: center; gap: 0.4rem; min-height: 9rem; padding: 1.5rem 1rem 1rem; text-align: center; background: var(--paper-2); border-radius: 10px; width: 100%; }
+.text-card strong { font-family: var(--serif); font-size: 1.25rem; line-height: 1.4; }
+.text-card small { color: var(--ink-2); }
+.text-thumb { display: grid; place-items: center; aspect-ratio: 4/3; background: var(--paper-2); border-radius: 6px; color: var(--ink-2); font-size: 0.75rem; text-align: center; padding: 0.3rem; }
+.option-forms { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.8rem; margin-bottom: 1.2rem; }
+.option-form { border: 1px solid var(--line); border-radius: 10px; padding: 0.8rem; display: grid; gap: 0.6rem; margin: 0; }
+.option-form legend { font-weight: 700; padding: 0 0.3rem; }
+.option-form label { display: grid; gap: 0.25rem; font-size: 0.85rem; font-weight: 600; }
+.text-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.6rem; margin: 0.8rem 0; }
+.text-option { display: grid; gap: 0.2rem; border: 2px solid var(--line); border-radius: 10px; padding: 0.7rem; }
+.text-option .value { font-family: var(--serif); font-size: 1.1rem; }
+.text-option.correct { border-color: var(--correct); }
+.text-option.wrong { border-color: var(--wrong); }
+.text-option.severe { border-color: var(--severe); }
+.text-option .option-label { font-weight: 700; color: var(--ink-2); }
+.my-options { display: flex; flex-wrap: wrap; gap: 0.2rem 0.9rem; color: var(--ink-2); }

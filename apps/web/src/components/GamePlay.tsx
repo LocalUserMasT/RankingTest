@@ -36,6 +36,27 @@ export function GamePlay({ view, refresh }: { view: GameView; refresh: () => Pro
     if (view.state === 'FINISHED') navigate(`/result/${view.game_id}`, { replace: true });
   }, [view.state, view.game_id, navigate]);
 
+  // ランクマッチ：対戦画面を開いた時点で準備完了を通知する（設計書 6.2 手順5）
+  const isMulti = view.mode !== 'solo';
+  const meReady = me?.ready;
+  useEffect(() => {
+    if (view.state === 'MATCHED' && !meReady) {
+      api.post(`/api/games/${view.game_id}/ready`).then(refresh).catch((e) => setError(errorMessage(e)));
+    }
+  }, [view.state, view.game_id, meReady, refresh]);
+
+  const surrender = async () => {
+    const msg =
+      view.state === 'MATCHED' ? '対戦を取り消しますか？（無効試合になります）' : '対戦から退出しますか？ランクマッチでは負け扱いになります。';
+    if (!window.confirm(msg)) return;
+    try {
+      await api.post(`/api/games/${view.game_id}/leave`);
+      navigate(view.mode === 'ranked' ? '/ranked' : '/');
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
+
   const submit = async () => {
     if (!round || !selected || submitting) return;
     setSubmitting(true);
@@ -99,6 +120,52 @@ export function GamePlay({ view, refresh }: { view: GameView; refresh: () => Pro
     </div>
   );
 
+  if (view.state === 'CANCELLED') {
+    return (
+      <div className="play">
+        <div className="preparing">
+          <p className="eyebrow">ランクマッチ</p>
+          <p className="preparing-text">無効試合</p>
+          <p>{view.void_reason ?? '対戦は無効になりました。'}</p>
+          <p className="muted small">レートは変動しません。準備が完了していた場合は自動で再検索に戻ります。</p>
+          <button className="btn primary" onClick={() => navigate('/ranked')}>
+            ランクマッチに戻る
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (view.state === 'MATCHED') {
+    const opponent = view.players.find((p) => !p.is_me);
+    return (
+      <div className="play">
+        <div className="preparing">
+          <p className="eyebrow">ランクマッチ</p>
+          <p className="preparing-text">対戦相手が見つかりました</p>
+          <div className="versus">
+            <div>
+              <strong>{me.nickname}</strong>
+              <span className="muted">{me.rating ?? '—'}</span>
+              <span className={`pill ${me.ready ? 'correct' : ''}`}>{me.ready ? '準備完了' : '準備中…'}</span>
+            </div>
+            <span className="vs">VS</span>
+            <div>
+              <strong>{opponent?.nickname ?? '—'}</strong>
+              <span className="muted">{opponent?.rating ?? '—'}</span>
+              <span className={`pill ${opponent?.ready ? 'correct' : ''}`}>{opponent?.ready ? '準備完了' : '準備中…'}</span>
+            </div>
+          </div>
+          {countdown != null && <p className="muted small">準備の受付はあと {Math.ceil(countdown / 1000)} 秒</p>}
+          {error && <p className="error">{error}</p>}
+          <button className="link-btn" onClick={surrender}>
+            取り消す
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (view.state === 'PREPARING') {
     return (
       <div className="play">
@@ -108,7 +175,7 @@ export function GamePlay({ view, refresh }: { view: GameView; refresh: () => Pro
           <p className="preparing-text">まもなく出題します</p>
           {countdown != null && <p className="big-count">{Math.max(1, Math.ceil(countdown / 1000))}</p>}
         </div>
-        {view.mode === 'friend' && <Players view={view} />}
+        {isMulti && <Players view={view} />}
       </div>
     );
   }
@@ -122,7 +189,10 @@ export function GamePlay({ view, refresh }: { view: GameView; refresh: () => Pro
   return (
     <div className="play">
       {header}
-      <p className="category-tag">{round.category}</p>
+      <p className="category-tag">
+        {view.set_title && <span className="tag">{view.set_title}</span>} {round.category}
+        {round.source === 'community' && <span className="tag community">コミュニティ問題</span>}
+      </p>
       <h1 className="question">{round.question_text}</h1>
       {reveal?.comparison_note && <p className="muted center small">比較条件：{reveal.comparison_note}</p>}
 
@@ -141,18 +211,31 @@ export function GamePlay({ view, refresh }: { view: GameView; refresh: () => Pro
           return (
             <div
               key={o.id}
-              className={['option', mine ? 'selected' : '', r ? `revealed ${r.role}` : '', answered && !reveal ? 'locked' : ''].join(' ')}
+              className={[
+                'option',
+                o.image_url ? '' : 'text-only',
+                mine ? 'selected' : '',
+                r ? `revealed ${r.role}` : '',
+                answered && !reveal ? 'locked' : '',
+              ].join(' ')}
             >
               <button
                 className="option-hit"
                 role={reveal ? undefined : 'radio'}
                 aria-checked={reveal ? undefined : mine}
-                aria-label={`画像 ${LABELS[i]}`}
+                aria-label={o.image_url ? `画像 ${LABELS[i]}` : `${LABELS[i]}：${o.text}`}
                 disabled={!!reveal || answered}
                 onClick={() => setSelected(o.id)}
               >
                 <span className="option-label">{LABELS[i]}</span>
-                <img src={o.image_url} alt={`選択肢${LABELS[i]}の画像`} loading="eager" />
+                {o.image_url ? (
+                  <img src={o.image_url} alt={`選択肢${LABELS[i]}の画像`} loading="eager" />
+                ) : (
+                  <span className="text-card">
+                    <strong>{o.text}</strong>
+                    {o.text_note && <small>{o.text_note}</small>}
+                  </span>
+                )}
                 {r && (
                   <span className={`role-badge ${r.role}`}>
                     {ROLE_LABEL[r.role]} {r.penalty > 0 ? `+${r.penalty}` : '0'}
@@ -160,9 +243,11 @@ export function GamePlay({ view, refresh }: { view: GameView; refresh: () => Pro
                 )}
                 {round.my_answer === o.id && <span className="mine-badge">あなたの回答</span>}
               </button>
-              <button className="zoom" onClick={() => setZoom(o.image_url)} aria-label={`画像${LABELS[i]}を拡大`}>
-                ⤢
-              </button>
+              {o.image_url && (
+                <button className="zoom" onClick={() => setZoom(o.image_url)} aria-label={`画像${LABELS[i]}を拡大`}>
+                  ⤢
+                </button>
+              )}
               {r && (
                 <div className="option-facts">
                   <p className="entity">{r.entity_name}</p>
@@ -173,7 +258,7 @@ export function GamePlay({ view, refresh }: { view: GameView; refresh: () => Pro
                       情報源
                     </a>
                   )}
-                  {view.mode === 'friend' && (
+                  {isMulti && (
                     <p className="pickers small">
                       {reveal!.answers
                         .filter((a) => a.selected_option_id === o.id)
@@ -199,7 +284,7 @@ export function GamePlay({ view, refresh }: { view: GameView; refresh: () => Pro
           ) : (
             <p className="waiting">
               回答を確定しました
-              {view.mode === 'friend' && (
+              {isMulti && (
                 <span>
                   {' '}
                   — 他のプレイヤーを待っています（{round.answered_count}/{active}）
@@ -232,11 +317,21 @@ export function GamePlay({ view, refresh }: { view: GameView; refresh: () => Pro
         </div>
       )}
 
-      <button className="link-btn credits-link" onClick={() => setCredits(true)}>
-        画像の出典・ライセンス
-      </button>
+      {round.options.some((o) => o.image_url) && (
+        <button className="link-btn credits-link" onClick={() => setCredits(true)}>
+          画像の出典・ライセンス
+        </button>
+      )}
 
-      {view.mode === 'friend' && <Players view={view} />}
+      {isMulti && <Players view={view} />}
+
+      {view.mode === 'ranked' && (
+        <p className="center">
+          <button className="link-btn" onClick={surrender}>
+            対戦から退出する（負け扱い）
+          </button>
+        </p>
+      )}
 
       {credits && <CreditsModal gameId={view.game_id} roundId={round.round_id} onClose={() => setCredits(false)} />}
       {zoom && (
@@ -261,6 +356,7 @@ function Players({ view }: { view: GameView }) {
               {p.nickname}
               {p.is_me && <small>（あなた）</small>}
               {p.status === 'left' && <small>（退出）</small>}
+              {p.rating != null && <small className="muted"> R{p.rating}</small>}
             </span>
             <span className="grade">{p.grade}</span>
             <span className="pts">{p.penalty_total}点</span>

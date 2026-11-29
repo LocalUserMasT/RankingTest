@@ -43,8 +43,12 @@ export default function Result() {
 
   const me = result.players.find((p) => p.is_me)!;
   const total = result.rounds.length;
-  const shareText = `MEKIKIで目利き診断：格付け「${me.grade}」（${total}問中${me.correct_count}問正解・ペナルティ${me.penalty_total}点）${result.mode === 'friend' ? ` ${me.rank}位/${result.players.length}人` : ''} #MEKIKI`;
-  const shareUrl = location.origin;
+  const myRating = result.rating_changes?.find((c) => c.user_id === me.user_id) ?? null;
+  const OUTCOME = { win: '勝利', loss: '敗北', draw: '引き分け' } as const;
+  const isMulti = result.mode !== 'solo';
+  const modeLabel = result.mode === 'ranked' ? 'ランクマッチ 結果' : result.mode === 'friend' ? 'フレンド対戦 結果' : result.set_title ? `問題セット「${result.set_title}」結果` : 'ソロモード 結果';
+  const shareText = `MEKIKIで目利き診断：格付け「${me.grade}」（${total}問中${me.correct_count}問正解・ペナルティ${me.penalty_total}点）${result.mode === 'friend' ? ` ${me.rank}位/${result.players.length}人` : ''}${myRating ? ` ランクマッチ${OUTCOME[myRating.outcome]}` : ''} #MEKIKI`;
+  const shareUrl = result.set_slug ? `${location.origin}/challenge/${result.set_slug}` : location.origin;
 
   const share = async () => {
     if (typeof navigator.share === 'function') {
@@ -67,7 +71,16 @@ export default function Result() {
   return (
     <Layout>
       <section className="result-hero">
-        <p className="eyebrow">{result.mode === 'friend' ? 'フレンド対戦 結果' : 'ソロモード 結果'}</p>
+        <p className="eyebrow">{modeLabel}</p>
+        {myRating && (
+          <div className={`outcome ${myRating.outcome}`}>
+            <strong>{OUTCOME[myRating.outcome]}</strong>
+            <span>
+              レート {myRating.before} → {myRating.after}（{myRating.delta >= 0 ? `+${myRating.delta}` : myRating.delta}）
+            </span>
+          </div>
+        )}
+        {result.mode === 'ranked' && !myRating && <p className="notice">この対戦は無効試合のためレートは変動していません。</p>}
         <p className="muted">あなたの格付けは</p>
         <p className="final-grade">{me.grade}</p>
         <p className="stats">
@@ -77,7 +90,7 @@ export default function Result() {
           <span>
             ペナルティ <strong>{me.penalty_total}</strong> 点
           </span>
-          {result.mode === 'friend' && (
+          {isMulti && (
             <span>
               順位 <strong>{me.rank}</strong> 位
             </span>
@@ -96,7 +109,15 @@ export default function Result() {
           >
             Xでポスト
           </a>
-          {result.mode === 'solo' ? (
+          {result.mode === 'ranked' ? (
+            <Link className="btn primary" to="/ranked">
+              もう一度マッチング
+            </Link>
+          ) : result.set_slug ? (
+            <Link className="btn primary" to={`/challenge/${result.set_slug}`}>
+              もう一度挑戦
+            </Link>
+          ) : result.mode === 'solo' ? (
             <Link className="btn primary" to="/solo">
               もう一度遊ぶ
             </Link>
@@ -112,7 +133,7 @@ export default function Result() {
         </div>
       </section>
 
-      {result.mode === 'friend' && (
+      {isMulti && (
         <section className="panel">
           <h2>最終順位</h2>
           <table className="ranking">
@@ -159,7 +180,7 @@ export default function Result() {
                   <div className="review-options">
                     {r.reveal.options.map((o) => (
                       <div key={o.id} className={`review-option ${o.role} ${r.my_selected_option_id === o.id ? 'mine' : ''}`}>
-                        <img src={o.image_url} alt="" />
+                        {o.image_url ? <img src={o.image_url} alt="" /> : <span className="text-thumb" aria-hidden>文字</span>}
                         <div>
                           <p className="entity">{o.entity_name}</p>
                           <p className="value">{o.value_display}</p>

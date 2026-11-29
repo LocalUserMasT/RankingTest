@@ -4,6 +4,7 @@ import { openDb, get, type DB } from '../src/db.ts';
 import { seedIfEmpty } from '../src/seed.ts';
 import { GameEngine, TIMING } from '../src/game.ts';
 import { RoomService } from '../src/rooms.ts';
+import { RankedService } from '../src/ranked.ts';
 import { createGuest } from '../src/auth.ts';
 import { createApp } from '../src/app.ts';
 import { validateQuestion } from '../src/validation.ts';
@@ -223,7 +224,7 @@ describe('フレンド対戦', () => {
 });
 
 describe('API認可', () => {
-  const mk = () => createApp({ db, engine, rooms, adminToken: 'secret' });
+  const mk = () => createApp({ db, engine, rooms, ranked: new RankedService(db, engine, () => {}, now), adminToken: 'secret' });
 
   test('ゲストは競技APIで403、未認証は401', async () => {
     const app = mk();

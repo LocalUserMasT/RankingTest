@@ -294,18 +294,19 @@ export function publishBlockers(db: DB, versionId: string): string[] {
   const blockers = [...v.errors];
   const rows = all(
     db,
-    `SELECT e.name, f.source_url, f.review_status AS fact_status, i.review_status AS image_status
+    `SELECT e.name, f.source_url, f.review_status AS fact_status, o.image_id, i.review_status AS image_status
        FROM question_options o
        JOIN entities e ON e.id = o.entity_id
        JOIN entity_facts f ON f.id = o.fact_id
-       JOIN images i ON i.id = o.image_id
+       LEFT JOIN images i ON i.id = o.image_id
       WHERE o.question_version_id = ?`,
     versionId,
   );
   for (const r of rows) {
     if (!r.source_url) blockers.push(`「${r.name}」の出典URLがありません`);
     if (r.fact_status !== 'APPROVED') blockers.push(`「${r.name}」の事実データが未承認です`);
-    if (r.image_status !== 'APPROVED') blockers.push(`「${r.name}」の画像が未承認です`);
+    // 文字だけの選択肢（ユーザー作問）は画像なし
+    if (r.image_id && r.image_status !== 'APPROVED') blockers.push(`「${r.name}」の画像が未承認です`);
   }
   return blockers;
 }
@@ -358,8 +359,11 @@ export function approveAssetsForVersion(db: DB, versionId: string, reviewer: str
     for (const r of rows) {
       run(db, "UPDATE entities SET review_status = 'APPROVED' WHERE id = ?", r.entity_id);
       run(db, "UPDATE entity_facts SET review_status = 'APPROVED', reviewed_by = ? WHERE id = ?", reviewer, r.fact_id);
-      run(db, "UPDATE images SET review_status = 'APPROVED', reviewed_at = ?, reviewed_by = ? WHERE id = ?", now, reviewer, r.image_id);
-      logReview(db, reviewer, 'image', r.image_id, 'approve', null);
+      logReview(db, reviewer, 'entity_fact', r.fact_id, 'approve', null);
+      if (r.image_id) {
+        run(db, "UPDATE images SET review_status = 'APPROVED', reviewed_at = ?, reviewed_by = ? WHERE id = ?", now, reviewer, r.image_id);
+        logReview(db, reviewer, 'image', r.image_id, 'approve', null);
+      }
     }
   });
 }

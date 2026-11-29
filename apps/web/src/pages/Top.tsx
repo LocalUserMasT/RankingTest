@@ -1,10 +1,12 @@
 import { Link, useNavigate } from 'react-router-dom';
 import { useState } from 'react';
 import { Layout } from '../components/ui';
+import { useMe } from '../lib/hooks';
 
 export default function Top() {
   const navigate = useNavigate();
   const [code, setCode] = useState('');
+  const { me } = useMe();
   return (
     <Layout>
       <section className="hero">
@@ -58,27 +60,35 @@ export default function Top() {
           </form>
         </article>
 
-        <article className="mode-card dim">
-          <h2>
-            ランクマッチ <span className="tag">準備中</span>
-          </h2>
-          <p>レートの近い相手と1対1。正式ログインが必要です。</p>
-          <p className="rate">
-            RATE <strong>----</strong>
-          </p>
-          <Link to="/ranked" className="btn ghost">
-            詳しく
-          </Link>
+        <article className="mode-card">
+          <h2>ランクマッチ</h2>
+          <p>レートの近い相手と1対1。勝敗でEloレートが変動します。正式ログインが必要です。</p>
+          {me?.rating && (
+            <p className="rate">
+              {me.rating.tier} <strong>{me.rating.rating}</strong>
+            </p>
+          )}
+          <div className="row">
+            <Link to="/ranked" className="btn">
+              対戦する
+            </Link>
+            <Link to="/ranking" className="btn ghost">
+              ランキング
+            </Link>
+          </div>
         </article>
 
-        <article className="mode-card dim">
-          <h2>
-            問題を作る <span className="tag">準備中</span>
-          </h2>
-          <p>承認済みの素材ライブラリから3択問題を作り、問題セットとして共有できます。</p>
-          <Link to="/create" className="btn ghost">
-            詳しく
-          </Link>
+        <article className="mode-card">
+          <h2>問題を作る</h2>
+          <p>名前と値を入力するだけで3択問題を作り、問題セットとして共有できます（現在は文字のみ）。正式ログインが必要です。</p>
+          <div className="row">
+            <Link to="/create" className="btn">
+              作問する
+            </Link>
+            <Link to="/my/questions" className="btn ghost">
+              作成した問題
+            </Link>
+          </div>
         </article>
       </section>
 
